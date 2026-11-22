@@ -1,0 +1,8 @@
+build/
+dist/
+release_pkg/
+*.spec
+__pycache__/
+*.pyc
+*.zip
+data/NotoSerifCJKtc-Regular.otf
