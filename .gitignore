@@ -1,8 +1,8 @@
-build/
-dist/
-release_pkg/
-*.spec
 __pycache__/
 *.pyc
+.venv/
+dist/
+release_pkg/
 *.zip
-data/NotoSerifCJKtc-Regular.otf
+# 字体按许可协议不随仓库分发，用 tools/fetch_font.py 获取
+data/MiSans-Regular.ttf

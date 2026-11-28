@@ -1,0 +1,6 @@
+# 安装补丁需要
+UnityPy>=1.20.0
+Pillow>=10.0.0
+
+# 仅重新生成 data/translations_zh_cn.json 时需要
+opencc>=1.1.9

@@ -1,27 +1,51 @@
-import os
-import sys
-import json
-import time
-import shutil
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""DECOY 群青の魔女 (Ver.3.00 DLC1+2) 简体中文化补丁安装器。
+
+把 data/translations_zh_cn.json 里的简体译文写进游戏的 Unity AssetBundle，
+并替换游戏内明体字体为 MiSans（含动态 SDF 图集重置），让简体中文正常显示。
+
+用法：
+    python patcher_gui.py                       # 交互模式
+    python patcher_gui.py --cli --game "D:\\Game\\DECOY群青の魔女"
+    python patcher_gui.py --cli --game "..." --restore
+
+字体授权：MiSans 由小米科技提供，按《MiSans 字体知识产权许可协议》免费使用，
+本补丁仅在安装时使用其字体文件，未做任何修改；协议随包附在
+data/MiSans字体知识产权许可协议.pdf。
+"""
+
 import argparse
+import gc
+import json
+import os
+import shutil
 import subprocess
+import sys
+import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import UnityPy
 from UnityPy.helpers import TypeTreeHelper
 
-# Fix UnityPy bugs for ManagedReferencesRegistry (null ref_type handling)
+# ---- 修复 UnityPy 在 ManagedReferencesRegistry（ref_type 为空）时的崩溃 ----
 _orig_get_ref_type_node = TypeTreeHelper.get_ref_type_node
+
+
 def _fixed_get_ref_type_node(ref_object, assetfile):
     typ = ref_object["type"]
     cls = typ["class"] if isinstance(typ, dict) else getattr(typ, "class")
     if cls == "":
         return None
     return _orig_get_ref_type_node(ref_object, assetfile)
+
+
 TypeTreeHelper.get_ref_type_node = _fixed_get_ref_type_node
 
 _orig_write_value = TypeTreeHelper.write_value
+
+
 def _fixed_write_value(value, node, writer, config):
     if node.m_Type == "ReferencedObject":
         align = TypeTreeHelper.metaflag_is_aligned(node.m_MetaFlag)
@@ -37,17 +61,25 @@ def _fixed_write_value(value, node, writer, config):
             writer.align_stream()
         return
     return _orig_write_value(value, node, writer, config)
+
+
 TypeTreeHelper.write_value = _fixed_write_value
 
-APP_TITLE = "DECOY 群青の魔女 (Ver.3.00 DLC1+2) 繁體中文化補丁 v1.0"
+APP_TITLE = "DECOY 群青の魔女 (Ver.3.00 DLC1+2) 简体中文化补丁 v1.0"
 GAME_EXE_NAME = "DECOY群青の魔女.exe"
 GAME_DATA_NAME = "DECOY群青の魔女_Data"
 BACKUP_DIR_NAME = "_backup_jp_patch"
+FONT_FILE_NAME = "MiSans-Regular.ttf"
+# 超过该体积的 bundle 串行处理：这类包含大量贴图的包重新序列化时内存峰值可达数 GB
+LARGE_BUNDLE_BYTES = 16 * 1024 * 1024
+DEFAULT_JOBS = 4
 
+# 游戏内两颗明体字体所在的 bundle（相对 aa 目录）
 FONT_BUNDLES = {
     os.path.join("StandaloneWindows64", "3dab862a45103e654e038d30e913c01e.bundle"): ["Corporate-Mincho-ver2"],
     os.path.join("StandaloneWindows64", "85bf13179bb6b147134bc8a1540a9b1d.bundle"): ["Honoka_Shin_Mincho_L"],
 }
+# 需要重置动态 SDF 图集（清理已烘焙字形）的 bundle
 TMP_ATLAS_BUNDLES = [
     os.path.join("StandaloneWindows64", "3dab862a45103e654e038d30e913c01e.bundle"),
     os.path.join("StandaloneWindows64", "7d1fbb8bac9eb574f5f021e9c38ee832.bundle"),
@@ -68,26 +100,40 @@ def get_data_dir():
     return base
 
 
-def pick_folder_windows(prompt="請選擇包含 DECOY群青の魔女.exe 的遊戲資料夾"):
-    ps_script = (
-        "Add-Type -AssemblyName System.Windows.Forms; "
-        "$f = New-Object System.Windows.Forms.FolderBrowserDialog; "
-        f"$f.Description = '{prompt}'; "
-        "$f.UseDescriptionForTitle = $true; "
-        "if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { "
-        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-        "Write-Output $f.SelectedPath }"
-    )
-    try:
-        cp = subprocess.run(
-            ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
-            capture_output=True, text=True, encoding="utf-8", errors="ignore"
+def pick_folder(prompt="请选择包含 DECOY群青の魔女.exe 的游戏文件夹"):
+    """Windows 用 PowerShell 打开文件夹选择框；Linux 下尝试 zenity / kdialog。"""
+    if os.name == "nt":
+        ps_script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$f = New-Object System.Windows.Forms.FolderBrowserDialog; "
+            f"$f.Description = '{prompt}'; "
+            "$f.UseDescriptionForTitle = $true; "
+            "if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { "
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            "Write-Output $f.SelectedPath }"
         )
-        path = cp.stdout.strip()
-        if path:
-            return path
-    except Exception:
-        pass
+        try:
+            cp = subprocess.run(
+                ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+                capture_output=True, text=True, encoding="utf-8", errors="ignore",
+            )
+            path = cp.stdout.strip()
+            if path:
+                return path
+        except Exception:
+            pass
+        return ""
+
+    for cmd in (["zenity", "--file-selection", "--directory", f"--title={prompt}"],
+                ["kdialog", "--getexistingdirectory", "."]):
+        if shutil.which(cmd[0]):
+            try:
+                cp = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore")
+                path = cp.stdout.strip()
+                if path:
+                    return path
+            except Exception:
+                continue
     return ""
 
 
@@ -119,10 +165,11 @@ def backup_file(aa_dir, backup_aa_dir, rel_path):
 
 
 def patch_one_bundle(aa_dir, backup_aa_dir, do_backup, rel, items, trans_map):
-    rel_norm = os.path.normpath(rel)
+    # 补丁数据里的路径用 Windows 反斜杠，跨平台运行时先统一成本机分隔符
+    rel_norm = os.path.normpath(rel.replace("\\", os.sep))
     target_path = os.path.join(aa_dir, rel_norm)
     if not os.path.exists(target_path):
-        return 0, f"略過不存在的檔案: {rel_norm}"
+        return 0, f"跳过不存在的文件: {rel_norm}"
 
     if do_backup:
         backup_file(aa_dir, backup_aa_dir, rel_norm)
@@ -176,18 +223,23 @@ def patch_one_bundle(aa_dir, backup_aa_dir, do_backup, rel, items, trans_map):
                 d.m_Script = json.dumps(jdata, ensure_ascii=False, indent=4)
                 d.save()
 
-    with open(target_path, "wb") as f:
-        f.write(env.file.save(packer="lz4"))
+    if modified:
+        with open(target_path, "wb") as f:
+            f.write(env.file.save(packer="lz4"))
     return modified, None
 
 
 def patch_fonts(aa_dir, backup_aa_dir, do_backup, font_path):
     if not os.path.exists(font_path):
-        print(f"[警告] 找不到字型檔 {font_path}，跳過字型替換。")
-        return
+        print(f"[警告] 找不到字体文件 {font_path}，跳过字体替换。")
+        return 0
     with open(font_path, "rb") as f:
         font_bytes = f.read()
+    if not font_bytes:
+        print(f"[警告] 字体文件为空 {font_path}，跳过字体替换。")
+        return 0
 
+    replaced = 0
     all_font_bundles = sorted(set(FONT_BUNDLES.keys()) | set(TMP_ATLAS_BUNDLES))
     for rel in all_font_bundles:
         target_b = os.path.join(aa_dir, rel)
@@ -208,6 +260,7 @@ def patch_fonts(aa_dir, backup_aa_dir, do_backup, font_path):
                     d.m_FontData = font_bytes
                     d.save()
                     changed = True
+                    replaced += 1
             elif obj.type.name == "MonoBehaviour" and rel in TMP_ATLAS_BUNDLES:
                 if obj.serialized_type and obj.serialized_type.nodes:
                     tree = obj.read_typetree()
@@ -235,7 +288,8 @@ def patch_fonts(aa_dir, backup_aa_dir, do_backup, font_path):
         if changed:
             with open(target_b, "wb") as f:
                 f.write(env.file.save(packer="lz4"))
-            print(f"  已替換字型資源：{os.path.basename(rel)}")
+            print(f"  已替换字体资源：{os.path.basename(rel)}")
+    return replaced
 
 
 def print_bar(cur, total):
@@ -243,29 +297,36 @@ def print_bar(cur, total):
     pct = cur / max(total, 1)
     filled = int(width * pct)
     bar = "#" * filled + "-" * (width - filled)
-    print(f"\r  進度：[{bar}] {pct*100:5.1f}% ({cur}/{total})", end="", flush=True)
+    print(f"\r  进度：[{bar}] {pct*100:5.1f}% ({cur}/{total})", end="", flush=True)
 
 
-def run_install(game_dir, replace_font=True, do_backup=True):
+def run_install(game_dir, replace_font=True, do_backup=True, font_path="", jobs=DEFAULT_JOBS):
     t0 = time.time()
     aa_dir = os.path.join(game_dir, GAME_DATA_NAME, "StreamingAssets", "aa")
     if not os.path.isdir(aa_dir):
-        raise FileNotFoundError(f"找不到遊戲資源目錄：{aa_dir}")
+        raise FileNotFoundError(f"找不到游戏资源目录：{aa_dir}")
 
     data_dir = get_data_dir()
     entries_path = os.path.join(data_dir, "extracted_entries.json")
-    trans_path = os.path.join(data_dir, "translations_zh_tw.json")
-    font_path = os.path.join(data_dir, "NotoSerifCJKtc-Regular.otf")
+    trans_path = os.path.join(data_dir, "translations_zh_cn.json")
+    font_path = font_path or os.path.join(data_dir, FONT_FILE_NAME)
 
     for p in (entries_path, trans_path):
         if not os.path.exists(p):
-            raise FileNotFoundError(f"缺少補丁資料檔：{p}")
+            raise FileNotFoundError(f"缺少补丁数据文件：{p}")
+    if replace_font and not os.path.exists(font_path):
+        raise FileNotFoundError(
+            f"缺少字体文件：{font_path}\n"
+            "请先运行  python tools/fetch_font.py  从小米官方地址获取 MiSans，\n"
+            "或手动把 MiSans-Regular.ttf 放进 data/ 目录。"
+        )
 
-    print("正在讀取繁體中文翻譯資料...")
+    print("正在读取简体中文翻译数据…")
     with open(entries_path, "r", encoding="utf-8") as f:
         entries = json.load(f)
     with open(trans_path, "r", encoding="utf-8") as f:
         trans_map = json.load(f)
+    print(f"  共 {len(trans_map)} 条简体译文，{len(entries)} 条待替换文本。")
 
     by_bundle = defaultdict(list)
     for e in entries:
@@ -273,14 +334,23 @@ def run_install(game_dir, replace_font=True, do_backup=True):
 
     backup_aa_dir = os.path.join(game_dir, BACKUP_DIR_NAME, "aa")
     total_bundles = len(by_bundle)
-    print(f"開始套用至 {total_bundles} 個 AssetBundle（自動備份：{'開啟' if do_backup else '關閉'}）...")
+    print(f"开始套用到 {total_bundles} 个 AssetBundle（自动备份：{'开启' if do_backup else '关闭'}）…")
+
+    def bundle_size(rel):
+        try:
+            return os.path.getsize(os.path.join(aa_dir, os.path.normpath(rel.replace("\\", os.sep))))
+        except OSError:
+            return 0
+
+    small = {rel: items for rel, items in by_bundle.items() if bundle_size(rel) <= LARGE_BUNDLE_BYTES}
+    large = {rel: items for rel, items in by_bundle.items() if bundle_size(rel) > LARGE_BUNDLE_BYTES}
 
     done = 0
     total_mod = 0
-    with ThreadPoolExecutor(max_workers=6) as ex:
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as ex:
         futs = {
             ex.submit(patch_one_bundle, aa_dir, backup_aa_dir, do_backup, rel, items, trans_map): rel
-            for rel, items in by_bundle.items()
+            for rel, items in small.items()
         }
         for fut in as_completed(futs):
             mod, warn = fut.result()
@@ -290,15 +360,31 @@ def run_install(game_dir, replace_font=True, do_backup=True):
                 print(f"\n  [提示] {warn}")
             if done % 15 == 0 or done == total_bundles:
                 print_bar(done, total_bundles)
+
+    # 大包逐个处理：一次只让一个数 GB 级的包驻留内存
+    for rel, items in large.items():
+        mod, warn = patch_one_bundle(aa_dir, backup_aa_dir, do_backup, rel, items, trans_map)
+        total_mod += mod
+        done += 1
+        del mod
+        gc.collect()
+        if warn:
+            print(f"\n  [提示] {warn}")
+        if done % 15 == 0 or done == total_bundles or rel == next(reversed(large)):
+            print_bar(done, total_bundles)
     print()
-    print(f"文本套用完成！共更新 {total_mod} 筆繁體中文條目。")
+    print(f"文本套用完成！共更新 {total_mod} 处简体中文文本。")
+    if total_mod == 0:
+        print("[提示] 没有替换到任何文本：请确认游戏版本为 Ver.3.00（含 DLC1+2），或先执行一次还原。")
 
     if replace_font:
-        print("正在替換繁體明體字型（Noto Serif CJK TC）...")
-        patch_fonts(aa_dir, backup_aa_dir, do_backup, font_path)
+        print("正在替换字体为 MiSans…")
+        n = patch_fonts(aa_dir, backup_aa_dir, do_backup, font_path)
+        print(f"  已处理 {n} 个字体资源。")
 
-    print(f"\n[完成] 繁體中文補丁安裝完成！（耗時 {time.time()-t0:.1f} 秒）")
-    print(f"現在可以直接啟動 {os.path.join(game_dir, GAME_EXE_NAME)} 遊玩！")
+    print(f"\n[完成] 简体中文补丁安装完成！（耗时 {time.time()-t0:.1f} 秒）")
+    print(f"现在可以直接启动 {os.path.join(game_dir, GAME_EXE_NAME)} 游玩！")
+    print("字体：MiSans（小米科技，MiSans 字体知识产权许可协议）")
     return total_mod
 
 
@@ -306,7 +392,7 @@ def run_restore(game_dir):
     aa_dir = os.path.join(game_dir, GAME_DATA_NAME, "StreamingAssets", "aa")
     backup_aa_dir = os.path.join(game_dir, BACKUP_DIR_NAME, "aa")
     if not os.path.isdir(backup_aa_dir):
-        raise FileNotFoundError(f"找不到原始備份資料夾：{backup_aa_dir}")
+        raise FileNotFoundError(f"找不到原始备份文件夹：{backup_aa_dir}")
 
     files = []
     for root, _, fnames in os.walk(backup_aa_dir):
@@ -316,47 +402,48 @@ def run_restore(game_dir):
             files.append((full, os.path.join(aa_dir, rel)))
 
     if not files:
-        raise FileNotFoundError("備份資料夾為空，無檔案可還原。")
+        raise FileNotFoundError("备份文件夹为空，没有文件可还原。")
 
-    print(f"正在從備份還原 {len(files)} 個原始日文檔案...")
+    print(f"正在从备份还原 {len(files)} 个原始日文文件…")
     for i, (src, dst) in enumerate(files, 1):
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy2(src, dst)
         if i % 25 == 0 or i == len(files):
             print_bar(i, len(files))
     print()
-    print(f"[完成] 已完整還原 {len(files)} 個日文原版檔案！")
+    print(f"[完成] 已完整还原 {len(files)} 个日文原版文件！")
     return len(files)
 
 
 def interactive_mode():
     print("=" * 64)
     print(f"  {APP_TITLE}")
-    print("  翻譯：Sakura-14B-Qwen2.5-v1.0 + OpenCC (s2twp) 台灣繁中化")
+    print("  译文：Sakura-14B-Qwen2.5-v1.0 日译中 + OpenCC (tw2sp) 简体化")
+    print("  字体：MiSans（小米科技）")
     print("=" * 64)
 
     game_dir = ""
     base = get_base_dir()
     if os.path.exists(os.path.join(base, GAME_EXE_NAME)):
         game_dir = base
-        print(f"\n已自動偵測到目前目錄為遊戲資料夾：\n  {game_dir}")
+        print(f"\n已自动识别当前目录为游戏文件夹：\n  {game_dir}")
     else:
-        print(f"\n請在跳出的視窗中選擇包含 {GAME_EXE_NAME} 的遊戲資料夾...")
-        game_dir = pick_folder_windows()
+        print(f"\n请在弹窗中选择包含 {GAME_EXE_NAME} 的游戏文件夹…")
+        game_dir = pick_folder()
         if not game_dir:
-            game_dir = input(f"或請直接輸入/貼上遊戲資料夾路徑（包含 {GAME_EXE_NAME}）：").strip().strip('"')
+            game_dir = input(f"或直接输入/粘贴游戏文件夹路径（包含 {GAME_EXE_NAME}）：").strip().strip('"')
 
     if not game_dir or not os.path.exists(os.path.join(game_dir, GAME_EXE_NAME)):
-        print(f"\n[錯誤] 找不到 {GAME_EXE_NAME}：{game_dir}")
-        input("\n按 Enter 鍵結束...")
+        print(f"\n[错误] 找不到 {GAME_EXE_NAME}：{game_dir}")
+        input("\n按 Enter 键结束…")
         sys.exit(1)
 
-    print(f"\n目標遊戲目錄：{game_dir}")
-    print("\n請選擇操作：")
-    print("  [1] 一鍵安裝繁體中文補丁（自動備份原檔 + 替換繁體明體字型）")
-    print("  [2] 還原日文原版（從 _backup_jp_patch 備份復原）")
-    print("  [0] 離開")
-    choice = input("\n請輸入選項 [1/2/0]（預設 1）：").strip() or "1"
+    print(f"\n目标游戏目录：{game_dir}")
+    print("\n请选择操作：")
+    print("  [1] 一键安装简体中文补丁（自动备份原文件 + 替换为 MiSans 字体）")
+    print("  [2] 还原日文原版（从 _backup_jp_patch 备份复原）")
+    print("  [0] 退出")
+    choice = input("\n请输入选项 [1/2/0]（默认 1）：").strip() or "1"
 
     try:
         if choice == "1":
@@ -366,28 +453,36 @@ def interactive_mode():
         else:
             print("已取消。")
     except Exception as e:
-        print(f"\n[錯誤] 執行失敗：{e}")
+        print(f"\n[错误] 执行失败：{e}")
 
-    input("\n按 Enter 鍵結束...")
+    input("\n按 Enter 键结束…")
 
 
 def main():
     ap = argparse.ArgumentParser(description=APP_TITLE)
-    ap.add_argument("--cli", action="store_true", help="Run in non-interactive CLI mode")
-    ap.add_argument("--game", default="", help="Game directory path")
-    ap.add_argument("--restore", action="store_true", help="Restore original Japanese files")
-    ap.add_argument("--no-font", action="store_true", help="Skip font replacement")
-    ap.add_argument("--no-backup", action="store_true", help="Skip backup")
+    ap.add_argument("--cli", action="store_true", help="以非交互命令行模式运行")
+    ap.add_argument("--game", default="", help="游戏文件夹路径")
+    ap.add_argument("--restore", action="store_true", help="还原原始日文文件")
+    ap.add_argument("--no-font", action="store_true", help="跳过字体替换")
+    ap.add_argument("--no-backup", action="store_true", help="跳过备份")
+    ap.add_argument("--font", default="", help="自定义字体文件路径（默认 data/MiSans-Regular.ttf）")
+    ap.add_argument("--jobs", type=int, default=DEFAULT_JOBS, help=f"小包并发数（默认 {DEFAULT_JOBS}）")
     args = ap.parse_args()
 
     if args.cli:
         if not args.game:
-            print("ERROR: --game is required in --cli mode")
+            print("ERROR: --cli 模式必须提供 --game")
             sys.exit(1)
         if args.restore:
             run_restore(args.game)
         else:
-            run_install(args.game, replace_font=not args.no_font, do_backup=not args.no_backup)
+            run_install(
+                args.game,
+                replace_font=not args.no_font,
+                do_backup=not args.no_backup,
+                font_path=args.font,
+                jobs=args.jobs,
+            )
     else:
         interactive_mode()
 
