@@ -30,6 +30,7 @@ INCLUDE = [
     "一键安装.sh",
     "data/extracted_entries.json",
     "data/translations_zh_cn.json",
+    "data/translations_zh_tw.json",
     "data/MiSans字体知识产权许可协议.pdf",
     "tools/convert_translations.py",
     "tools/fetch_font.py",
