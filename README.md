@@ -2,9 +2,13 @@
 
 > 本仓库是 [owoak47/DECOY-GunjoNoMajo-ZH-TW-Patch](https://github.com/owoak47/DECOY-GunjoNoMajo-ZH-TW-Patch) 的**简体中文分支（fork）**，保留上游繁中译文（`data/translations_zh_tw.json`）以便追溯与再生成。
 
-本补丁以 [owoak47/DECOY-GunjoNoMajo-ZH-TW-Patch](https://github.com/owoak47/DECOY-GunjoNoMajo-ZH-TW-Patch) 的繁体中文补丁为基础，把
+v1.0 以 [owoak47/DECOY-GunjoNoMajo-ZH-TW-Patch](https://github.com/owoak47/DECOY-GunjoNoMajo-ZH-TW-Patch) 的繁体中文补丁为基础，把
 **9,835 条**台湾繁体译文转换为**大陆简体**（OpenCC `tw2sp`，含「網路→网络」「影片→视频」等用语转换），
 并把游戏内明体字体替换为小米的开源免费字体 **MiSans**，解决原版日文字库缺少简体字的问题。
+
+**v1.1**：进一步用官方简体中文版的本地化资源（字符串表 / 本地化 JSON / 中文化脚本资源）逐条校正译文——
+**8,696 条**文本位置对上了官方中文（6,226 条不重复译文，其中 **5,944 条**与 v1.0 机翻不同），
+其余（含 DLC2 全部剧情）保留机翻。详见下方「官方简体中文对齐」。
 
 > ⚠️ **免责声明**：本补丁只包含简体译文对照表、字体获取脚本与补丁安装工具，**不包含任何游戏本体文件或受版权保护的游戏资源**。请先合法购买并安装原版游戏（Ver.3.00，含 DLC1+2）。
 
@@ -12,7 +16,7 @@
 
 ## 补丁涵盖范围
 
-- 扫描并修补 **965 个 Unity AssetBundle**（**13,617 处**文本位置、**13,441 处**实际改写、**9,835 句**不重复的玩家可见文本；另 176 处译文与日文原文恰好相同，无需改写）：
+- 扫描并修补 **965 个 Unity AssetBundle**（**13,617 处**文本位置、**13,457 处**实际改写、**9,835 句**不重复的玩家可见文本；另 160 处译文与日文原文恰好相同，无需改写）：
   - 主线、支线、DLC1 与 DLC2 全部剧情对话（`ScriptAsset`）
   - 67 个互动 / 回想 JSON 剧本（`TextAsset`）
   - 对话节点（`DialogueGraphAsset`）、互动提示、存档长椅、道具、武器、鱼类图鉴、地点名称、UI 界面、按键设置
@@ -86,7 +90,7 @@ python patcher_gui.py --cli --game "$HOME/Games/Lutris/Game/drive_c/MyGames/DECO
 
 | 项目 | 繁体中文版（上游） | 本简体版 |
 | --- | --- | --- |
-| 译文 | OpenCC `s2twp` 台湾繁体 | OpenCC `tw2sp` 大陆简体（含台湾用语转大陆用语） |
+| 译文 | OpenCC `s2twp` 台湾繁体 | 官方中文优先（v1.1），其余 OpenCC `tw2sp` 大陆简体 |
 | 字体 | Noto Serif CJK TC | MiSans（小米，免费商用） |
 | MiSans 未收录字符 | — | `・→·`（间隔号）、`♪→～`（并合并「♪～」）、`𫚉→鳐`（鱼类图鉴用词） |
 | TMP 字体字符集定义 | 被一并转换为繁体 | 保持原样（`characterSequence` 不属于台词） |
@@ -96,16 +100,46 @@ MiSans 未收录 `U+30FB`（・）与 `U+266A`（♪），所以译文里这三�
 
 ---
 
+## 官方简体中文对齐（v1.1）
+
+官方简体中文版（Unity Addressables + Localization 构建）里有三条稳定的中文来源，`tools/apply_official_zh.py` 会逐条取用并写回译文：
+
+| 渠道 | 来源 | 覆盖条目 | 说明 |
+| --- | --- | --- | --- |
+| 本地化字符串表 | `localization-string-tables-*(ja/zh-cn)` 同 `m_Id` 对照 | 2,818 | UI、按键、道具名等短文本，最可靠 |
+| 本地化 JSON 资源 | `localization-assets-chinese(...)/xxx_CN` 与日文版同名同结构 | 2,385 | 67 个 JSON 剧本中的 53 个有官方中文 |
+| 对话脚本对齐 | 官方中文包内的中文化 `ScriptAsset`，按 `path_id + 资源名 + 命令名` 定位 | 3,493 | 主线 / DLC1 对话 |
+
+合计 **8,696 条**文本位置命中官方中文：本体 6,767、DLC1 1,756、DLC2 173；去重后 **6,226 条**译文来自官方，
+其中 **5,944 条**替换了 v1.0 的机翻。对齐时的安全措施：
+
+- 只接受富文本标签（`<color>`、`<sprite>`、`<br>`）与日文原文完全一致的候选；
+- 官方用 `♥/❤/♪/・` 表示的图标统一换回游戏自带的 `<sprite name="heart">`、`～`、`·`（MiSans 缺这些字形）；
+- 脚本对齐要求命令名逐条匹配、覆盖该脚本 ≥ 90% 台词，否则整段放弃（防版本漂移错位）；
+- 候选仍含日文假名、或个别官方词条残留繁体字时，跳过或转简体。
+
+### 官方中文的 DLC2 情况（实测结论）
+
+提供的官方中文 aa 目录里 **DLC2 只有 6 个 bundle**（`dlc2_assets_lhk_talk*` 与 `test_dlc2_dmsl`，共约 20 KB），
+且内容是**日文**、没有中文。catalog 的构建时间为 **2026-06-19**，早于日文版 Ver.3.00（2026-11-19），
+因此该官方中文包不含 DLC2 剧情翻译；2,655 条 DLC2 文本中只有 173 条短串（来自共享字符串表，如道具/UI 名称）能对上官方中文。
+若之后拿到包含 DLC2 的官方中文版，重新执行 `tools/apply_official_zh.py --official-aa <目录>` 即可增量校正。
+
+---
+
 ## 开发与校验
 
 ```bash
-# 从仓库内保留的上游繁中译文重新生成简体译文
+# 1) 从仓库内保留的上游繁中译文生成简体机翻底本
 python tools/convert_translations.py \
     --input  data/translations_zh_tw.json \
     --output data/translations_zh_cn.json \
     --entries data/extracted_entries.json
 
-# 安装后校验（逐条检查 13,617 处文本 + 2 个字体 + 3 个动态 SDF 图集）
+# 2) 用官方简体中文资源校正（需要官方中文版 aa 目录，只读）
+python tools/apply_official_zh.py --official-aa /path/to/官方中文/aa
+
+# 3) 安装后校验（逐条检查 13,617 处文本 + 2 个字体 + 3 个动态 SDF 图集）
 python tools/verify_patch.py --game "D:\Game\DECOY群青の魔女"
 ```
 
@@ -121,15 +155,21 @@ pyinstaller -F -n "DECOY群青の魔女_简中化安装器" patcher_gui.py
 `tools/convert_translations.py` 会顺带检查富文本标签是否被转换破坏、并统计残留繁体字形；
 `tools/verify_patch.py` 的退出码可用于自动化：0 通过、1 有异常、2 找不到游戏目录。
 
-### 已验证（全量）
+### 已验证
 
-在完整游戏资源（965 个含文本的 bundle）的拷贝上跑完整流程：
+安装流程（v1.0 在完整游戏资源的拷贝上全量验证，v1.1 未改动安装逻辑）：
 
-- 文本：13,617 / 13,617 条全部替换为简体，0 异常（其中 13,441 条实际改写，176 条译文与日文原文相同）；
+- 文本：13,617 / 13,617 条全部替换为简体，0 异常；
 - 字体：`Corporate-Mincho-ver2`、`Honoka_Shin_Mincho_L` 均替换为 MiSans（8,122,324 字节）；
 - 动态 SDF 图集：3 个 TMP 字体资产的字形表已清空，图集纹理已归零；
-- 还原：`--restore` 还原 968 个文件，其中 965 个文本包与原始文件的 SHA-256 完全一致；
-- 字体覆盖：译文用到的 2,173 个字符 **100%** 被 MiSans 收录。
+- 还原：`--restore` 还原 968 个文件，其中 965 个文本包与原始文件的 SHA-256 完全一致。
+
+v1.1 译文数据检查（`data/official_alignment_stats.json` 为统计结果）：
+
+- 13,617 条文本位置全部能查到对应译文，无空值；
+- 每条译文的富文本标签与日文原文完全一致（0 处不匹配）；
+- 译文用到的 2,244 个字符 **100%** 被 MiSans 收录（官方 `♥/❤/♪/・` 已按其含义替换）；
+- 无残留繁体字（`opencc t2s` 校验 0 条）。
 
 ---
 
@@ -145,10 +185,12 @@ DECOY-GunjoNoMajo-ZH-CN-Patch/
 │   ├── extracted_entries.json  # 13,617 条文本在 bundle 中的位置
 │   ├── translations_zh_cn.json # 9,835 条日→简中译文
 │   ├── translations_zh_tw.json # 上游繁中译文（保留用于再生成与对照）
+│   ├── official_alignment_stats.json # 官方中文对齐统计
 │   ├── MiSans-Regular.ttf      # 字体（自行 fetch，不随包分发）
 │   └── MiSans字体知识产权许可协议.pdf
 └── tools/
-    ├── convert_translations.py # 繁中译文 → 简体译文
+    ├── convert_translations.py # 繁中译文 → 简体译文（v1.0 底本）
+    ├── apply_official_zh.py    # 官方简体中文资源校正（v1.1）
     ├── fetch_font.py           # 官方下载 MiSans
     └── verify_patch.py         # 安装后校验
 ```
@@ -162,3 +204,11 @@ DECOY-GunjoNoMajo-ZH-CN-Patch/
   本补丁未对字体做任何修改，也不随包再分发字库文件，仅在使用时引用。若需分发补丁，
   请保留 `tools/fetch_font.py`，让使用者自行从官方渠道获取字体。
 - 日文原文翻译：SakuraLLM `Sakura-14B-Qwen2.5-v1.0`；繁简转换：OpenCC。
+- v1.1 官方中文校对的译文版权归游戏发行方所有，本仓库仅作语言补丁用途；官方资源本身不随仓库分发。
+
+---
+
+## 更新日志
+
+- **v1.1**：用官方简体中文本地化资源校正 5,944 条译文；新增 `tools/apply_official_zh.py` 与对齐统计。
+- **v1.0**：繁中补丁 → 简体（OpenCC `tw2sp`），字体换 MiSans，安装器 / 文档简体化。

@@ -17,7 +17,7 @@ import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VERSION = "v1.0"
+VERSION = "v1.1"
 ZIP_BASENAME = f"DECOY_GunjoNoMajo_ZH_CN_Patch_{VERSION}.zip"
 
 INCLUDE = [
@@ -31,10 +31,12 @@ INCLUDE = [
     "data/extracted_entries.json",
     "data/translations_zh_cn.json",
     "data/translations_zh_tw.json",
+    "data/official_alignment_stats.json",
     "data/MiSans字体知识产权许可协议.pdf",
     "tools/convert_translations.py",
     "tools/fetch_font.py",
     "tools/verify_patch.py",
+    "tools/apply_official_zh.py",
     "tools/build_release.py",
 ]
 

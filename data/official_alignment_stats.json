@@ -1,0 +1,20 @@
+{
+ "official_entries": 8696,
+ "channels": {
+  "string_table": 2818,
+  "script_align": 3493,
+  "textasset_cn": 2385
+ },
+ "by_top_and_channel": {
+  "DLC1|script_align": 1456,
+  "DLC1|string_table": 300,
+  "DLC2|script_align": 1,
+  "DLC2|string_table": 172,
+  "StandaloneWindows64|script_align": 2036,
+  "StandaloneWindows64|string_table": 2346,
+  "StandaloneWindows64|textasset_cn": 2385
+ },
+ "keys_with_official": 6226,
+ "keys_changed_vs_base": 5944,
+ "keys_total": 9835
+}

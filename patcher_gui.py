@@ -65,7 +65,7 @@ def _fixed_write_value(value, node, writer, config):
 
 TypeTreeHelper.write_value = _fixed_write_value
 
-APP_TITLE = "DECOY 群青の魔女 (Ver.3.00 DLC1+2) 简体中文化补丁 v1.0"
+APP_TITLE = "DECOY 群青の魔女 (Ver.3.00 DLC1+2) 简体中文化补丁 v1.1"
 GAME_EXE_NAME = "DECOY群青の魔女.exe"
 GAME_DATA_NAME = "DECOY群青の魔女_Data"
 BACKUP_DIR_NAME = "_backup_jp_patch"
