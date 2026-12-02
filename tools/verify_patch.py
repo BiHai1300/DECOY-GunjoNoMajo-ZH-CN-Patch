@@ -2,16 +2,15 @@
 # -*- coding: utf-8 -*-
 """校验简体中文补丁是否已正确写入游戏 AssetBundle。
 
-逐条比对 data/extracted_entries.json 记录的文本位置，判断当前 bundle 里的文本
-是否已经等于简体译文；同时检查两颗字体资源是否已替换为 data/MiSans-Regular.ttf、
-动态 SDF 图集是否已清空。
-
-注意：同一个 bundle 里可能存在 path_id 相同的不同对象，因此判定标准是
-「该 path_id 下至少有一个对象在对应字段上等于译文」，而不是逐个对象计数。
+功能：
+  * 按当前游戏目录自动判断版本（Ver.3.00 / 3.02），读取对应的文本位置数据；
+  * 逐条检查 13,000+ 处文本是否已替换为译文；
+  * 检查两颗字体是否替换为 MiSans、动态 SDF 图集是否清空；
+  * 检查游戏内置官方简体中文表是否已补齐（3.02）。
 
 用法：
     python tools/verify_patch.py --game "D:\\Game\\DECOY群青の魔女"
-    python tools/verify_patch.py --game .            # 就地校验
+    python tools/verify_patch.py --game . --allow-missing-bundles   # 只校验部分拷贝
 
 退出码：0 全部通过；1 存在异常；2 找不到游戏目录。
 """
@@ -19,23 +18,42 @@
 import argparse
 import json
 import os
-from collections import defaultdict
 
 import UnityPy
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA = os.path.join(ROOT, "data")
 GAME_DATA_NAME = "DECOY群青の魔女_Data"
 FONT_FILE_NAME = "MiSans-Regular.ttf"
-# 会被补丁替换的字体资源（bundle -> 字体资源名）
+
+DATASETS = [
+    ("3.02", "extracted_entries_302.json", os.path.join("StandaloneWindows64", "796a945dbc979d82dedd63f136f0a854.bundle")),
+    ("3.00", "extracted_entries.json", os.path.join("StandaloneWindows64", "3dab862a45103e654e038d30e913c01e.bundle")),
+]
 FONT_BUNDLES = {
     os.path.join("StandaloneWindows64", "3dab862a45103e654e038d30e913c01e.bundle"): ["Corporate-Mincho-ver2"],
+    os.path.join("StandaloneWindows64", "796a945dbc979d82dedd63f136f0a854.bundle"): ["Corporate-Mincho-ver2"],
     os.path.join("StandaloneWindows64", "85bf13179bb6b147134bc8a1540a9b1d.bundle"): ["Honoka_Shin_Mincho_L"],
 }
-# 需要清空动态 SDF 图集的 bundle
 ATLAS_BUNDLES = {
     os.path.join("StandaloneWindows64", "3dab862a45103e654e038d30e913c01e.bundle"),
+    os.path.join("StandaloneWindows64", "796a945dbc979d82dedd63f136f0a854.bundle"),
     os.path.join("StandaloneWindows64", "7d1fbb8bac9eb574f5f021e9c38ee832.bundle"),
 }
+LOCALE_BUNDLES = [
+    (
+        os.path.join("StandaloneWindows64", "localization-string-tables-japanese(ja)_assets_all.bundle"),
+        os.path.join("StandaloneWindows64", "localization-string-tables-chinese(simplified)(zh-hans)_assets_all.bundle"),
+    ),
+    (
+        os.path.join("DLC1", "StandaloneWindows64", "localization-dlc1_assets_all.bundle"),
+        os.path.join("DLC1", "StandaloneWindows64", "localization-dlc1_assets_all.bundle"),
+    ),
+    (
+        os.path.join("DLC2", "StandaloneWindows64", "localization-dlc2_assets_all.bundle"),
+        os.path.join("DLC2", "StandaloneWindows64", "localization-dlc2_assets_all.bundle"),
+    ),
+]
 
 
 def get_nested(obj, keys):
@@ -50,89 +68,75 @@ def get_nested(obj, keys):
     return cur
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--game", required=True, help="游戏文件夹路径")
-    ap.add_argument(
-        "--allow-missing-bundles",
-        action="store_true",
-        help="只校验存在的 bundle（用于部分文件拷贝出来的测试目录）",
-    )
-    args = ap.parse_args()
+def detect_entries(aa_dir):
+    best = None
+    for version, fname, marker in DATASETS:
+        path = os.path.join(DATA, fname)
+        if not os.path.exists(path):
+            continue
+        entries = json.load(open(path, encoding="utf-8"))
+        bundles = {e["bundle"] for e in entries}
+        present = sum(1 for b in bundles if os.path.exists(os.path.join(aa_dir, os.path.normpath(b.replace("\\", os.sep)))))
+        score = (1 if os.path.exists(os.path.join(aa_dir, marker)) else 0, present / max(len(bundles), 1))
+        if best is None or score > best[0]:
+            best = (score, version, entries, present, len(bundles))
+    return best
 
-    data_dir = os.path.join(ROOT, "data")
-    with open(os.path.join(data_dir, "extracted_entries.json"), encoding="utf-8") as f:
-        entries = json.load(f)
-    with open(os.path.join(data_dir, "translations_zh_cn.json"), encoding="utf-8") as f:
-        trans = json.load(f)
-    with open(os.path.join(data_dir, FONT_FILE_NAME), "rb") as f:
-        font_size = len(f.read())
 
-    aa_dir = os.path.join(args.game, GAME_DATA_NAME, "StreamingAssets", "aa")
-    if not os.path.isdir(aa_dir):
-        print(f"[错误] 找不到 {aa_dir}")
-        return 2
-
-    by_bundle = defaultdict(list)
+def verify_text(aa_dir, entries, problems):
+    ok = mismatch = missing = 0
+    by_bundle = {}
     for e in entries:
-        by_bundle[e["bundle"]].append(e)
-
-    matched = 0
-    problems = []
-    missing = 0
+        by_bundle.setdefault(e["bundle"], []).append(e)
+    trans = json.load(open(os.path.join(DATA, "translations_zh_cn.json"), encoding="utf-8"))
 
     for rel in sorted(by_bundle):
-        norm = os.path.normpath(rel.replace("\\", os.sep))
-        path = os.path.join(aa_dir, norm)
+        path = os.path.join(aa_dir, os.path.normpath(rel.replace("\\", os.sep)))
         if not os.path.exists(path):
             missing += 1
             continue
-
         items = by_bundle[rel]
-        want_by_item = {i: trans.get(it["text"], it["text"]) for i, it in enumerate(items)}
+        want = {i: trans.get(it["text"], it["text"]) for i, it in enumerate(items)}
         done = set()
-        by_pid = defaultdict(list)
+        by_pid = {}
         for i, it in enumerate(items):
-            by_pid[it["path_id"]].append(i)
+            by_pid.setdefault(it["path_id"], []).append(i)
 
         env = UnityPy.load(path)
         for obj in env.objects:
             idxs = by_pid.get(obj.path_id)
             if not idxs or obj.type.name not in ("MonoBehaviour", "TextAsset"):
                 continue
-
             if obj.type.name == "MonoBehaviour":
                 if not (obj.serialized_type and obj.serialized_type.nodes):
                     continue
                 tree = obj.read_typetree()
                 for i in idxs:
-                    if i in done or items[i]["obj_type"] != "MonoBehaviour":
-                        continue
-                    if get_nested(tree, items[i]["field_path"]) == want_by_item[i]:
-                        done.add(i)
+                    if i not in done and items[i]["obj_type"] == "MonoBehaviour":
+                        if get_nested(tree, items[i]["field_path"]) == want[i]:
+                            done.add(i)
             else:
                 if not any(items[i]["obj_type"] == "TextAsset_JSON" for i in idxs):
                     continue
                 d = obj.read()
-                raw = d.m_Script if isinstance(d.m_Script, str) else d.m_Script.decode("utf-8")
-                jdata = json.loads(raw)
+                raw = d.m_Script if isinstance(d.m_Script, str) else d.m_Script.decode("utf-8", "ignore")
+                data = json.loads(raw)
                 for i in idxs:
-                    if i in done or items[i]["obj_type"] != "TextAsset_JSON":
-                        continue
-                    if get_nested(jdata, items[i]["field_path"]) == want_by_item[i]:
-                        done.add(i)
-
-        matched += len(done)
+                    if i not in done and items[i]["obj_type"] == "TextAsset_JSON":
+                        if get_nested(data, items[i]["field_path"]) == want[i]:
+                            done.add(i)
+        ok += len(done)
+        mismatch += len(items) - len(done)
         for i, it in enumerate(items):
-            if i not in done:
-                problems.append(f"{rel}: 未替换 {it['text'][:40]!r}")
+            if i not in done and len(problems) < 20:
+                problems.append(f"{rel}: 未替换 {it['text'][:30]!r}")
+    return ok, mismatch, missing
 
-    total = len(entries)
-    bad = total - matched
 
-    # 字体 bundle 不一定出现在文本清单里，单独检查
+def verify_fonts(aa_dir, problems):
+    font_size = os.path.getsize(os.path.join(DATA, FONT_FILE_NAME))
     font_ok = font_bad = 0
-    for rel, names in sorted(FONT_BUNDLES.items()):
+    for rel, names in FONT_BUNDLES.items():
         path = os.path.join(aa_dir, rel)
         if not os.path.exists(path):
             continue
@@ -150,7 +154,7 @@ def main() -> int:
                 problems.append(f"{rel}: 字体 {d.m_Name} 未替换")
 
     atlas_ok = atlas_bad = 0
-    for rel in sorted(ATLAS_BUNDLES):
+    for rel in ATLAS_BUNDLES:
         path = os.path.join(aa_dir, rel)
         if not os.path.exists(path):
             continue
@@ -166,17 +170,70 @@ def main() -> int:
                 problems.append(f"{rel}: TMP 字体图集未清空")
             else:
                 atlas_ok += 1
+    return font_ok, font_bad, atlas_ok, atlas_bad
 
-    print(f"检查 bundle：存在 {len(by_bundle) - missing} / 记录 {len(by_bundle)}（缺失 {missing}）")
-    print(f"文本条目：{total}，已替换 {matched}，异常 {bad}")
+
+def get_table(env, code):
+    for obj in env.objects:
+        if obj.type.name != "MonoBehaviour" or not (obj.serialized_type and obj.serialized_type.nodes):
+            continue
+        tree = obj.read_typetree()
+        if "m_TableData" not in tree or "m_LocaleId" not in tree:
+            continue
+        loc = tree["m_LocaleId"]
+        if (loc.get("m_Code") if isinstance(loc, dict) else loc) == code:
+            return {r["m_Id"]: r["m_Localized"] for r in tree["m_TableData"]}
+    return None
+
+
+def verify_locales(aa_dir, problems):
+    total_missing = 0
+    for ja_rel, zh_rel in LOCALE_BUNDLES:
+        ja_path = os.path.join(aa_dir, ja_rel)
+        zh_path = os.path.join(aa_dir, zh_rel)
+        if not (os.path.exists(ja_path) and os.path.exists(zh_path)):
+            continue
+        ja = get_table(UnityPy.load(ja_path), "ja") or {}
+        zh = get_table(UnityPy.load(zh_path), "zh-Hans") or {}
+        missing = [i for i in ja if i not in zh or not zh[i].strip()]
+        total_missing += len(missing)
+        if missing and len(problems) < 20:
+            problems.append(f"{zh_rel}: 仍有 {len(missing)} 条官方中文表缺失")
+    return total_missing
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--game", required=True)
+    ap.add_argument("--allow-missing-bundles", action="store_true")
+    args = ap.parse_args()
+
+    aa_dir = os.path.join(args.game, GAME_DATA_NAME, "StreamingAssets", "aa")
+    if not os.path.isdir(aa_dir):
+        print(f"[错误] 找不到 {aa_dir}")
+        return 2
+
+    detected = detect_entries(aa_dir)
+    if detected is None:
+        print("[错误] 找不到任何版本的文本位置数据")
+        return 2
+    _, version, entries, present, total = detected
+    print(f"游戏版本：Ver.{version}（数据匹配 {present}/{total} 个包）")
+
+    problems = []
+    ok, mismatch, missing = verify_text(aa_dir, entries, problems)
+    font_ok, font_bad, atlas_ok, atlas_bad = verify_fonts(aa_dir, problems)
+    locale_missing = verify_locales(aa_dir, problems)
+
+    print(f"检查 bundle：存在 {total - missing} / {total}（缺失 {missing}）")
+    print(f"文本条目：{ok + mismatch}，已替换 {ok}，异常 {mismatch}")
     print(f"字体资源：已替换 {font_ok}，仍为原版 {font_bad}")
     print(f"动态 SDF 图集：已清空 {atlas_ok}，未清空 {atlas_bad}")
-    for p in problems[:20]:
+    print(f"官方中文表：仍缺失 {locale_missing} 条")
+    for p in problems:
         print("  !", p)
-    if len(problems) > 20:
-        print(f"  …… 另有 {len(problems)-20} 条异常")
 
-    failed = bad > 0 or font_bad > 0 or atlas_bad > 0 or (missing > 0 and not args.allow_missing_bundles)
+    failed = mismatch > 0 or font_bad > 0 or atlas_bad > 0 or locale_missing > 0 or (missing > 0 and not args.allow_missing_bundles)
     return 1 if failed else 0
 
 

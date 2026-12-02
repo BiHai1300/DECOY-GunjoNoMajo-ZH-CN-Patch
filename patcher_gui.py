@@ -65,7 +65,7 @@ def _fixed_write_value(value, node, writer, config):
 
 TypeTreeHelper.write_value = _fixed_write_value
 
-APP_TITLE = "DECOY 群青の魔女 (Ver.3.00 DLC1+2) 简体中文化补丁 v1.1"
+APP_TITLE = "DECOY 群青の魔女 (Ver.3.00 / 3.02 DLC1+2) 简体中文化补丁 v1.2"
 GAME_EXE_NAME = "DECOY群青の魔女.exe"
 GAME_DATA_NAME = "DECOY群青の魔女_Data"
 BACKUP_DIR_NAME = "_backup_jp_patch"
@@ -74,15 +74,39 @@ FONT_FILE_NAME = "MiSans-Regular.ttf"
 LARGE_BUNDLE_BYTES = 16 * 1024 * 1024
 DEFAULT_JOBS = 4
 
-# 游戏内两颗明体字体所在的 bundle（相对 aa 目录）
+# 游戏内两颗明体字体所在的 bundle（相对 aa 目录；3.00 与 3.02 的 hash 不同，两版都列上）
 FONT_BUNDLES = {
     os.path.join("StandaloneWindows64", "3dab862a45103e654e038d30e913c01e.bundle"): ["Corporate-Mincho-ver2"],
+    os.path.join("StandaloneWindows64", "796a945dbc979d82dedd63f136f0a854.bundle"): ["Corporate-Mincho-ver2"],
     os.path.join("StandaloneWindows64", "85bf13179bb6b147134bc8a1540a9b1d.bundle"): ["Honoka_Shin_Mincho_L"],
 }
 # 需要重置动态 SDF 图集（清理已烘焙字形）的 bundle
 TMP_ATLAS_BUNDLES = [
     os.path.join("StandaloneWindows64", "3dab862a45103e654e038d30e913c01e.bundle"),
+    os.path.join("StandaloneWindows64", "796a945dbc979d82dedd63f136f0a854.bundle"),
     os.path.join("StandaloneWindows64", "7d1fbb8bac9eb574f5f021e9c38ee832.bundle"),
+]
+
+# 各版本的文本位置数据：(版本号, 数据文件, 仅该版本存在的标记 bundle)
+ENTRIES_DATASETS = [
+    ("3.02", "extracted_entries_302.json", os.path.join("StandaloneWindows64", "796a945dbc979d82dedd63f136f0a854.bundle")),
+    ("3.00", "extracted_entries.json", os.path.join("StandaloneWindows64", "3dab862a45103e654e038d30e913c01e.bundle")),
+]
+
+# 官方简体中文的本地化表：主文本（ja/zh 分开两个 bundle）、DLC1、DLC2（同 bundle 内含 ja/zh）
+LOCALE_TABLES = [
+    (
+        os.path.join("StandaloneWindows64", "localization-string-tables-japanese(ja)_assets_all.bundle"),
+        os.path.join("StandaloneWindows64", "localization-string-tables-chinese(simplified)(zh-hans)_assets_all.bundle"),
+    ),
+    (
+        os.path.join("DLC1", "StandaloneWindows64", "localization-dlc1_assets_all.bundle"),
+        os.path.join("DLC1", "StandaloneWindows64", "localization-dlc1_assets_all.bundle"),
+    ),
+    (
+        os.path.join("DLC2", "StandaloneWindows64", "localization-dlc2_assets_all.bundle"),
+        os.path.join("DLC2", "StandaloneWindows64", "localization-dlc2_assets_all.bundle"),
+    ),
 ]
 
 
@@ -300,18 +324,153 @@ def print_bar(cur, total):
     print(f"\r  进度：[{bar}] {pct*100:5.1f}% ({cur}/{total})", end="", flush=True)
 
 
-def run_install(game_dir, replace_font=True, do_backup=True, font_path="", jobs=DEFAULT_JOBS):
+def detect_entries(aa_dir, data_dir):
+    """按「数据里记录的 bundle 有多少还在游戏目录里」自动选择对应版本的数据。"""
+    best = None
+    for version, fname, marker in ENTRIES_DATASETS:
+        path = os.path.join(data_dir, fname)
+        if not os.path.exists(path):
+            continue
+        with open(path, "r", encoding="utf-8") as f:
+            entries = json.load(f)
+        bundles = {e["bundle"] for e in entries}
+        present = sum(
+            1 for b in bundles
+            if os.path.exists(os.path.join(aa_dir, os.path.normpath(b.replace("\\", os.sep))))
+        )
+        has_marker = os.path.exists(os.path.join(aa_dir, marker))
+        score = (1 if has_marker else 0, present / max(len(bundles), 1))
+        if best is None or score > best[0]:
+            best = (score, version, path, entries, present, len(bundles))
+    return best
+
+
+def get_string_table(env, code):
+    """从 bundle 中取出指定 locale 的 Unity Localization StringTable。"""
+    for obj in env.objects:
+        if obj.type.name != "MonoBehaviour" or not (obj.serialized_type and obj.serialized_type.nodes):
+            continue
+        tree = obj.read_typetree()
+        if "m_TableData" not in tree or "m_LocaleId" not in tree:
+            continue
+        loc = tree["m_LocaleId"]
+        loc_code = loc.get("m_Code") if isinstance(loc, dict) else loc
+        if loc_code == code:
+            return obj, tree
+    return None, None
+
+
+def patch_locale_pair(aa_dir, backup_aa_dir, do_backup, ja_rel, zh_rel, trans_map):
+    """补齐官方简体中文表：日文表里有、中文表缺的条目，用我们的译文填上。"""
+    ja_path = os.path.join(aa_dir, ja_rel)
+    zh_path = os.path.join(aa_dir, zh_rel)
+    if not (os.path.exists(ja_path) and os.path.exists(zh_path)):
+        return 0
+
+    if do_backup:
+        backup_file(aa_dir, backup_aa_dir, zh_rel)
+    bak = os.path.join(backup_aa_dir, zh_rel)
+    zh_src = bak if os.path.exists(bak) else zh_path
+
+    if os.path.normpath(ja_rel) == os.path.normpath(zh_rel):
+        # DLC1 / DLC2：ja 与 zh 在同一个 bundle 里
+        env = UnityPy.load(zh_src)
+        ja_obj, ja_tree = get_string_table(env, "ja")
+        zh_obj, zh_tree = get_string_table(env, "zh-Hans")
+        if ja_obj is None or zh_obj is None:
+            del env
+            return 0
+        ja_map = {r["m_Id"]: r["m_Localized"] for r in ja_tree["m_TableData"]}
+        rows = {r["m_Id"]: r for r in zh_tree["m_TableData"]}
+        added = 0
+        for mid, jtext in ja_map.items():
+            row = rows.get(mid)
+            if row is not None and row.get("m_Localized", "").strip():
+                continue
+            zh_text = trans_map.get(jtext)
+            if not zh_text:
+                continue
+            if row is None:
+                row = {"m_Id": mid, "m_Localized": zh_text, "m_Metadata": {"m_Items": []}}
+                zh_tree["m_TableData"].append(row)
+                rows[mid] = row
+            else:
+                row["m_Localized"] = zh_text
+            added += 1
+        if added:
+            zh_obj.save_typetree(zh_tree)
+            with open(zh_path, "wb") as f:
+                f.write(env.file.save(packer="lz4"))
+        del env
+        return added
+
+    # 主文本：ja、zh 分别在两个 bundle
+    ja_env = UnityPy.load(ja_path)
+    ja_obj, ja_tree = get_string_table(ja_env, "ja")
+    if ja_obj is None:
+        del ja_env
+        return 0
+    ja_map = {r["m_Id"]: r["m_Localized"] for r in ja_tree["m_TableData"]}
+    del ja_env
+    gc.collect()
+
+    zh_env = UnityPy.load(zh_src)
+    zh_obj, zh_tree = get_string_table(zh_env, "zh-Hans")
+    if zh_obj is None:
+        del zh_env
+        return 0
+    rows = {r["m_Id"]: r for r in zh_tree["m_TableData"]}
+    added = 0
+    for mid, jtext in ja_map.items():
+        row = rows.get(mid)
+        if row is not None and row.get("m_Localized", "").strip():
+            continue
+        zh_text = trans_map.get(jtext)
+        if not zh_text:
+            continue
+        if row is None:
+            row = {"m_Id": mid, "m_Localized": zh_text, "m_Metadata": {"m_Items": []}}
+            zh_tree["m_TableData"].append(row)
+            rows[mid] = row
+        else:
+            row["m_Localized"] = zh_text
+        added += 1
+    if added:
+        zh_obj.save_typetree(zh_tree)
+        with open(zh_path, "wb") as f:
+            f.write(zh_env.file.save(packer="lz4"))
+    del zh_env
+    gc.collect()
+    return added
+
+
+def patch_localization(aa_dir, backup_aa_dir, do_backup, trans_map):
+    total = 0
+    for ja_rel, zh_rel in LOCALE_TABLES:
+        added = patch_locale_pair(aa_dir, backup_aa_dir, do_backup, ja_rel, zh_rel, trans_map)
+        if added:
+            print(f"  已补齐官方中文表：{os.path.basename(zh_rel)} +{added} 条")
+            total += added
+    return total
+
+
+def run_install(game_dir, replace_font=True, do_backup=True, font_path="", jobs=DEFAULT_JOBS, locales=True):
     t0 = time.time()
     aa_dir = os.path.join(game_dir, GAME_DATA_NAME, "StreamingAssets", "aa")
     if not os.path.isdir(aa_dir):
         raise FileNotFoundError(f"找不到游戏资源目录：{aa_dir}")
 
     data_dir = get_data_dir()
-    entries_path = os.path.join(data_dir, "extracted_entries.json")
     trans_path = os.path.join(data_dir, "translations_zh_cn.json")
     font_path = font_path or os.path.join(data_dir, FONT_FILE_NAME)
 
-    for p in (entries_path, trans_path):
+    detected = detect_entries(aa_dir, data_dir)
+    if detected is None:
+        raise FileNotFoundError("找不到任何版本的文本位置数据（extracted_entries*.json）。")
+    _, game_version, entries_path, entries, present, total = detected
+    if not os.path.exists(trans_path):
+        raise FileNotFoundError(f"缺少补丁数据文件：{trans_path}")
+    for p in (trans_path,):
         if not os.path.exists(p):
             raise FileNotFoundError(f"缺少补丁数据文件：{p}")
     if replace_font and not os.path.exists(font_path):
@@ -321,9 +480,8 @@ def run_install(game_dir, replace_font=True, do_backup=True, font_path="", jobs=
             "或手动把 MiSans-Regular.ttf 放进 data/ 目录。"
         )
 
+    print(f"检测到游戏版本：Ver.{game_version}（{present}/{total} 个文本资源包匹配）")
     print("正在读取简体中文翻译数据…")
-    with open(entries_path, "r", encoding="utf-8") as f:
-        entries = json.load(f)
     with open(trans_path, "r", encoding="utf-8") as f:
         trans_map = json.load(f)
     print(f"  共 {len(trans_map)} 条简体译文，{len(entries)} 条待替换文本。")
@@ -375,12 +533,17 @@ def run_install(game_dir, replace_font=True, do_backup=True, font_path="", jobs=
     print()
     print(f"文本套用完成！共更新 {total_mod} 处简体中文文本。")
     if total_mod == 0:
-        print("[提示] 没有替换到任何文本：请确认游戏版本为 Ver.3.00（含 DLC1+2），或先执行一次还原。")
+        print("[提示] 没有替换到任何文本：请确认游戏版本（Ver.3.00 / 3.02，含 DLC1+2），或先执行一次还原。")
 
     if replace_font:
         print("正在替换字体为 MiSans…")
         n = patch_fonts(aa_dir, backup_aa_dir, do_backup, font_path)
         print(f"  已处理 {n} 个字体资源。")
+
+    if locales:
+        print("正在补齐游戏内置官方简体中文表…")
+        n = patch_localization(aa_dir, backup_aa_dir, do_backup, trans_map)
+        print(f"  共补齐 {n} 条官方中文表条目。")
 
     print(f"\n[完成] 简体中文补丁安装完成！（耗时 {time.time()-t0:.1f} 秒）")
     print(f"现在可以直接启动 {os.path.join(game_dir, GAME_EXE_NAME)} 游玩！")
@@ -418,7 +581,7 @@ def run_restore(game_dir):
 def interactive_mode():
     print("=" * 64)
     print(f"  {APP_TITLE}")
-    print("  译文：Sakura-14B-Qwen2.5-v1.0 日译中 + OpenCC (tw2sp) 简体化")
+    print("  译文：官方简体中文（3.02 本地化表）+ Sakura 机翻兜底")
     print("  字体：MiSans（小米科技）")
     print("=" * 64)
 
@@ -440,7 +603,7 @@ def interactive_mode():
 
     print(f"\n目标游戏目录：{game_dir}")
     print("\n请选择操作：")
-    print("  [1] 一键安装简体中文补丁（自动备份原文件 + 替换为 MiSans 字体）")
+    print("  [1] 一键安装简体中文补丁（自动备份原文件 + MiSans 字体 + 补齐官方中文表）")
     print("  [2] 还原日文原版（从 _backup_jp_patch 备份复原）")
     print("  [0] 退出")
     choice = input("\n请输入选项 [1/2/0]（默认 1）：").strip() or "1"
@@ -467,6 +630,7 @@ def main():
     ap.add_argument("--no-backup", action="store_true", help="跳过备份")
     ap.add_argument("--font", default="", help="自定义字体文件路径（默认 data/MiSans-Regular.ttf）")
     ap.add_argument("--jobs", type=int, default=DEFAULT_JOBS, help=f"小包并发数（默认 {DEFAULT_JOBS}）")
+    ap.add_argument("--no-locales", action="store_true", help="跳过补齐游戏内置官方简体中文表")
     args = ap.parse_args()
 
     if args.cli:
@@ -482,6 +646,7 @@ def main():
                 do_backup=not args.no_backup,
                 font_path=args.font,
                 jobs=args.jobs,
+                locales=not args.no_locales,
             )
     else:
         interactive_mode()

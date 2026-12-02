@@ -1,20 +1,39 @@
 {
- "official_entries": 8696,
- "channels": {
-  "string_table": 2818,
-  "script_align": 3493,
-  "textasset_cn": 2385
+ "game_version": "3.02",
+ "entries": 13478,
+ "entries_by_top": {
+  "DLC1": 1991,
+  "DLC2": 2578,
+  "StandaloneWindows64": 8909
  },
- "by_top_and_channel": {
-  "DLC1|script_align": 1456,
-  "DLC1|string_table": 300,
-  "DLC2|script_align": 1,
-  "DLC2|string_table": 172,
-  "StandaloneWindows64|script_align": 2036,
-  "StandaloneWindows64|string_table": 2346,
-  "StandaloneWindows64|textasset_cn": 2385
+ "unique_texts_302": 9845,
+ "coverage": {
+  "official_tables": 6667,
+  "previous_translations": 3166,
+  "manual": 12,
+  "uncovered": 0
  },
- "keys_with_official": 6226,
- "keys_changed_vs_base": 5944,
- "keys_total": 9835
+ "locale_tables": {
+  "main": {
+   "ja": 4553,
+   "zh": 4249,
+   "missing": 304
+  },
+  "dlc1": {
+   "ja": 2578,
+   "zh": 2528,
+   "missing": 50
+  },
+  "dlc2": {
+   "ja": 2800,
+   "zh": 0,
+   "missing": 2800
+  }
+ },
+ "translations_keys": 10012,
+ "keys_changed_vs_v11": 649,
+ "tag_fallback": 2,
+ "missing_font_chars": "",
+ "kana_values": 4,
+ "uncovered_samples": []
 }
