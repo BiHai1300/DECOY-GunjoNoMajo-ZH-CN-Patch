@@ -65,7 +65,7 @@ def _fixed_write_value(value, node, writer, config):
 
 TypeTreeHelper.write_value = _fixed_write_value
 
-APP_TITLE = "DECOY 群青の魔女 (Ver.3.00 / 3.02 DLC1+2) 简体中文化补丁 v1.2"
+APP_TITLE = "DECOY 群青の魔女 (Ver.3.00 / 3.02 DLC1+2) 简体中文化补丁 v1.3"
 GAME_EXE_NAME = "DECOY群青の魔女.exe"
 GAME_DATA_NAME = "DECOY群青の魔女_Data"
 BACKUP_DIR_NAME = "_backup_jp_patch"
@@ -360,72 +360,29 @@ def get_string_table(env, code):
     return None, None
 
 
-def patch_locale_pair(aa_dir, backup_aa_dir, do_backup, ja_rel, zh_rel, trans_map):
+def translate_ja_table(ja_tree, trans_map):
+    """把日文本地化表的值改成中文：游戏不带语言切换时也能直接显示中文。"""
+    n = 0
+    for row in ja_tree["m_TableData"]:
+        jtext = row.get("m_Localized", "")
+        if not jtext:
+            continue
+        zh_text = trans_map.get(jtext) or trans_map.get(jtext.strip())
+        if zh_text and zh_text != jtext:
+            row["m_Localized"] = zh_text
+            n += 1
+    return n
+
+
+def fill_zh_table(ja_map, zh_tree, trans_map):
     """补齐官方简体中文表：日文表里有、中文表缺的条目，用我们的译文填上。"""
-    ja_path = os.path.join(aa_dir, ja_rel)
-    zh_path = os.path.join(aa_dir, zh_rel)
-    if not (os.path.exists(ja_path) and os.path.exists(zh_path)):
-        return 0
-
-    if do_backup:
-        backup_file(aa_dir, backup_aa_dir, zh_rel)
-    bak = os.path.join(backup_aa_dir, zh_rel)
-    zh_src = bak if os.path.exists(bak) else zh_path
-
-    if os.path.normpath(ja_rel) == os.path.normpath(zh_rel):
-        # DLC1 / DLC2：ja 与 zh 在同一个 bundle 里
-        env = UnityPy.load(zh_src)
-        ja_obj, ja_tree = get_string_table(env, "ja")
-        zh_obj, zh_tree = get_string_table(env, "zh-Hans")
-        if ja_obj is None or zh_obj is None:
-            del env
-            return 0
-        ja_map = {r["m_Id"]: r["m_Localized"] for r in ja_tree["m_TableData"]}
-        rows = {r["m_Id"]: r for r in zh_tree["m_TableData"]}
-        added = 0
-        for mid, jtext in ja_map.items():
-            row = rows.get(mid)
-            if row is not None and row.get("m_Localized", "").strip():
-                continue
-            zh_text = trans_map.get(jtext)
-            if not zh_text:
-                continue
-            if row is None:
-                row = {"m_Id": mid, "m_Localized": zh_text, "m_Metadata": {"m_Items": []}}
-                zh_tree["m_TableData"].append(row)
-                rows[mid] = row
-            else:
-                row["m_Localized"] = zh_text
-            added += 1
-        if added:
-            zh_obj.save_typetree(zh_tree)
-            with open(zh_path, "wb") as f:
-                f.write(env.file.save(packer="lz4"))
-        del env
-        return added
-
-    # 主文本：ja、zh 分别在两个 bundle
-    ja_env = UnityPy.load(ja_path)
-    ja_obj, ja_tree = get_string_table(ja_env, "ja")
-    if ja_obj is None:
-        del ja_env
-        return 0
-    ja_map = {r["m_Id"]: r["m_Localized"] for r in ja_tree["m_TableData"]}
-    del ja_env
-    gc.collect()
-
-    zh_env = UnityPy.load(zh_src)
-    zh_obj, zh_tree = get_string_table(zh_env, "zh-Hans")
-    if zh_obj is None:
-        del zh_env
-        return 0
     rows = {r["m_Id"]: r for r in zh_tree["m_TableData"]}
     added = 0
     for mid, jtext in ja_map.items():
         row = rows.get(mid)
         if row is not None and row.get("m_Localized", "").strip():
             continue
-        zh_text = trans_map.get(jtext)
+        zh_text = trans_map.get(jtext) or trans_map.get(jtext.strip())
         if not zh_text:
             continue
         if row is None:
@@ -435,26 +392,109 @@ def patch_locale_pair(aa_dir, backup_aa_dir, do_backup, ja_rel, zh_rel, trans_ma
         else:
             row["m_Localized"] = zh_text
         added += 1
-    if added:
-        zh_obj.save_typetree(zh_tree)
-        with open(zh_path, "wb") as f:
-            f.write(zh_env.file.save(packer="lz4"))
-    del zh_env
-    gc.collect()
     return added
 
 
-def patch_localization(aa_dir, backup_aa_dir, do_backup, trans_map):
-    total = 0
+def patch_locale_pair(aa_dir, backup_aa_dir, do_backup, ja_rel, zh_rel, trans_map, patch_ja=True):
+    ja_path = os.path.join(aa_dir, ja_rel)
+    zh_path = os.path.join(aa_dir, zh_rel)
+    if not (os.path.exists(ja_path) and os.path.exists(zh_path)):
+        return 0, 0
+
+    same_bundle = os.path.normpath(ja_rel) == os.path.normpath(zh_rel)
+    if same_bundle:
+        # DLC1 / DLC2：ja 与 zh 在同一个 bundle 里
+        if do_backup:
+            backup_file(aa_dir, backup_aa_dir, zh_rel)
+        bak = os.path.join(backup_aa_dir, zh_rel)
+        src = bak if os.path.exists(bak) else zh_path
+        env = UnityPy.load(src)
+        ja_obj, ja_tree = get_string_table(env, "ja")
+        zh_obj, zh_tree = get_string_table(env, "zh-Hans")
+        if ja_obj is None:
+            del env
+            return 0, 0
+        ja_map = {r["m_Id"]: r.get("m_Localized", "") for r in ja_tree["m_TableData"]}
+        n_ja = translate_ja_table(ja_tree, trans_map) if patch_ja else 0
+        n_zh = fill_zh_table(ja_map, zh_tree, trans_map) if zh_obj is not None else 0
+        if n_ja:
+            ja_obj.save_typetree(ja_tree)
+        if n_zh:
+            zh_obj.save_typetree(zh_tree)
+        if n_ja or n_zh:
+            with open(zh_path, "wb") as f:
+                f.write(env.file.save(packer="lz4"))
+        del env
+        gc.collect()
+        return n_ja, n_zh
+
+    # 主文本：ja、zh 分别在两个 bundle
+    # 先读原始日文表（优先备份，保证拿到的是日文），再分别改日文表 / 补中文表
+    bak_ja = os.path.join(backup_aa_dir, ja_rel)
+    ja_src = bak_ja if os.path.exists(bak_ja) else ja_path
+    ja_env = UnityPy.load(ja_src)
+    ja_obj, ja_tree = get_string_table(ja_env, "ja")
+    if ja_obj is None:
+        del ja_env
+        return 0, 0
+    ja_map = {r["m_Id"]: r.get("m_Localized", "") for r in ja_tree["m_TableData"]}
+
+    n_ja = 0
+    if patch_ja:
+        if do_backup:
+            backup_file(aa_dir, backup_aa_dir, ja_rel)
+        n_ja = translate_ja_table(ja_tree, trans_map)
+        if n_ja:
+            ja_obj.save_typetree(ja_tree)
+            with open(ja_path, "wb") as f:
+                f.write(ja_env.file.save(packer="lz4"))
+    del ja_env
+    gc.collect()
+
+    if do_backup:
+        backup_file(aa_dir, backup_aa_dir, zh_rel)
+    bak_zh = os.path.join(backup_aa_dir, zh_rel)
+    zh_src = bak_zh if os.path.exists(bak_zh) else zh_path
+    zh_env = UnityPy.load(zh_src)
+    zh_obj, zh_tree = get_string_table(zh_env, "zh-Hans")
+    n_zh = 0
+    if zh_obj is not None:
+        rows = {r["m_Id"]: r for r in zh_tree["m_TableData"]}
+        for mid, jtext in ja_map.items():
+            row = rows.get(mid)
+            if row is not None and row.get("m_Localized", "").strip():
+                continue
+            zh_text = trans_map.get(jtext) or trans_map.get(jtext.strip())
+            if not zh_text:
+                continue
+            if row is None:
+                row = {"m_Id": mid, "m_Localized": zh_text, "m_Metadata": {"m_Items": []}}
+                zh_tree["m_TableData"].append(row)
+                rows[mid] = row
+            else:
+                row["m_Localized"] = zh_text
+            n_zh += 1
+        if n_zh:
+            zh_obj.save_typetree(zh_tree)
+            with open(zh_path, "wb") as f:
+                f.write(zh_env.file.save(packer="lz4"))
+    del zh_env
+    gc.collect()
+    return n_ja, n_zh
+
+
+def patch_localization(aa_dir, backup_aa_dir, do_backup, trans_map, patch_ja=True):
+    total_ja = total_zh = 0
     for ja_rel, zh_rel in LOCALE_TABLES:
-        added = patch_locale_pair(aa_dir, backup_aa_dir, do_backup, ja_rel, zh_rel, trans_map)
-        if added:
-            print(f"  已补齐官方中文表：{os.path.basename(zh_rel)} +{added} 条")
-            total += added
-    return total
+        n_ja, n_zh = patch_locale_pair(aa_dir, backup_aa_dir, do_backup, ja_rel, zh_rel, trans_map, patch_ja=patch_ja)
+        if n_ja or n_zh:
+            print(f"  本地化表 {os.path.basename(zh_rel)}：日文表汉化 {n_ja} 条，中文表补齐 {n_zh} 条")
+        total_ja += n_ja
+        total_zh += n_zh
+    return total_ja, total_zh
 
 
-def run_install(game_dir, replace_font=True, do_backup=True, font_path="", jobs=DEFAULT_JOBS, locales=True):
+def run_install(game_dir, replace_font=True, do_backup=True, font_path="", jobs=DEFAULT_JOBS, locales=True, patch_ja_table=True):
     t0 = time.time()
     aa_dir = os.path.join(game_dir, GAME_DATA_NAME, "StreamingAssets", "aa")
     if not os.path.isdir(aa_dir):
@@ -541,9 +581,9 @@ def run_install(game_dir, replace_font=True, do_backup=True, font_path="", jobs=
         print(f"  已处理 {n} 个字体资源。")
 
     if locales:
-        print("正在补齐游戏内置官方简体中文表…")
-        n = patch_localization(aa_dir, backup_aa_dir, do_backup, trans_map)
-        print(f"  共补齐 {n} 条官方中文表条目。")
+        print("正在汉化游戏内置本地化表…")
+        n_ja, n_zh = patch_localization(aa_dir, backup_aa_dir, do_backup, trans_map, patch_ja=patch_ja_table)
+        print(f"  共汉化日文表 {n_ja} 条，补齐中文表 {n_zh} 条。")
 
     print(f"\n[完成] 简体中文补丁安装完成！（耗时 {time.time()-t0:.1f} 秒）")
     print(f"现在可以直接启动 {os.path.join(game_dir, GAME_EXE_NAME)} 游玩！")
@@ -630,7 +670,8 @@ def main():
     ap.add_argument("--no-backup", action="store_true", help="跳过备份")
     ap.add_argument("--font", default="", help="自定义字体文件路径（默认 data/MiSans-Regular.ttf）")
     ap.add_argument("--jobs", type=int, default=DEFAULT_JOBS, help=f"小包并发数（默认 {DEFAULT_JOBS}）")
-    ap.add_argument("--no-locales", action="store_true", help="跳过补齐游戏内置官方简体中文表")
+    ap.add_argument("--no-locales", action="store_true", help="跳过汉化游戏内置本地化表")
+    ap.add_argument("--no-ja-table", action="store_true", help="只补中文表，不改日文表（游戏内无语言切换时可能看不到中文）")
     args = ap.parse_args()
 
     if args.cli:
@@ -647,6 +688,7 @@ def main():
                 font_path=args.font,
                 jobs=args.jobs,
                 locales=not args.no_locales,
+                patch_ja_table=not args.no_ja_table,
             )
     else:
         interactive_mode()

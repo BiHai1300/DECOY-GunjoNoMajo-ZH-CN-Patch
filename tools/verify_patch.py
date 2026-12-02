@@ -19,6 +19,7 @@ import argparse
 import json
 import os
 
+import opencc
 import UnityPy
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -186,8 +187,25 @@ def get_table(env, code):
     return None
 
 
+T2S = opencc.OpenCC("t2s")
+HEART = '<sprite name="heart">'
+
+
+def _norm(text):
+    """把官方表里的 ♪/♥/・/繁体 统一成补丁使用写法，便于比较。"""
+    if len(text) > 1000:
+        return text
+    text = text.replace("\u2665", HEART).replace("\u2764", HEART)
+    text = text.replace("\u266a", "\uff5e")
+    text = text.replace("\u30fb", "\u00b7")
+    if T2S.convert(text) != text:
+        text = T2S.convert(text)
+    return text.strip()
+
+
 def verify_locales(aa_dir, problems):
-    total_missing = 0
+    """检查本地化表：中文表是否补齐、日文表是否已换成中文。"""
+    ja_total = ja_same = zh_missing = 0
     for ja_rel, zh_rel in LOCALE_BUNDLES:
         ja_path = os.path.join(aa_dir, ja_rel)
         zh_path = os.path.join(aa_dir, zh_rel)
@@ -196,10 +214,17 @@ def verify_locales(aa_dir, problems):
         ja = get_table(UnityPy.load(ja_path), "ja") or {}
         zh = get_table(UnityPy.load(zh_path), "zh-Hans") or {}
         missing = [i for i in ja if i not in zh or not zh[i].strip()]
-        total_missing += len(missing)
+        zh_missing += len(missing)
         if missing and len(problems) < 20:
             problems.append(f"{zh_rel}: 仍有 {len(missing)} 条官方中文表缺失")
-    return total_missing
+        for mid, jtext in ja.items():
+            if not jtext:
+                continue
+            ja_total += 1
+            zv = zh.get(mid, "")
+            if zv and _norm(jtext) == _norm(zv):
+                ja_same += 1
+    return ja_total, ja_same, zh_missing
 
 
 def main() -> int:
@@ -223,13 +248,13 @@ def main() -> int:
     problems = []
     ok, mismatch, missing = verify_text(aa_dir, entries, problems)
     font_ok, font_bad, atlas_ok, atlas_bad = verify_fonts(aa_dir, problems)
-    locale_missing = verify_locales(aa_dir, problems)
+    ja_total, ja_same, locale_missing = verify_locales(aa_dir, problems)
 
     print(f"检查 bundle：存在 {total - missing} / {total}（缺失 {missing}）")
     print(f"文本条目：{ok + mismatch}，已替换 {ok}，异常 {mismatch}")
     print(f"字体资源：已替换 {font_ok}，仍为原版 {font_bad}")
     print(f"动态 SDF 图集：已清空 {atlas_ok}，未清空 {atlas_bad}")
-    print(f"官方中文表：仍缺失 {locale_missing} 条")
+    print(f"本地化表：日文表已汉化 {ja_same} / {ja_total} 条，中文表仍缺失 {locale_missing} 条")
     for p in problems:
         print("  !", p)
 
