@@ -65,7 +65,7 @@ def _fixed_write_value(value, node, writer, config):
 
 TypeTreeHelper.write_value = _fixed_write_value
 
-APP_TITLE = "DECOY 群青の魔女 (Ver.3.00 / 3.02 DLC1+2) 简体中文化补丁 v1.5"
+APP_TITLE = "DECOY 群青の魔女 (Ver.3.00 / 3.02 DLC1+2) 简体中文化补丁 v1.6"
 GAME_EXE_NAME = "DECOY群青の魔女.exe"
 GAME_DATA_NAME = "DECOY群青の魔女_Data"
 BACKUP_DIR_NAME = "_backup_jp_patch"
@@ -92,6 +92,12 @@ ENTRIES_DATASETS = [
     ("3.02", "extracted_entries_302.json", os.path.join("StandaloneWindows64", "796a945dbc979d82dedd63f136f0a854.bundle")),
     ("3.00", "extracted_entries.json", os.path.join("StandaloneWindows64", "3dab862a45103e654e038d30e913c01e.bundle")),
 ]
+
+# IL2CPP 代码里的硬编码 UI 字符串（等字节长度替换，U+200B 补位以免改变长度）
+METADATA_MAPPINGS = {
+    "最大サイズ：{0}cm": "最大尺寸：\u200b{0}cm",
+}
+METADATA_REL = os.path.join("il2cpp_data", "Metadata", "global-metadata.dat")
 
 # 官方简体中文的本地化表：主文本（ja/zh 分开两个 bundle）、DLC1、DLC2（同 bundle 内含 ja/zh）
 LOCALE_TABLES = [
@@ -494,7 +500,7 @@ def patch_localization(aa_dir, backup_aa_dir, do_backup, trans_map, patch_ja=Tru
     return total_ja, total_zh
 
 
-def run_install(game_dir, replace_font=True, do_backup=True, font_path="", jobs=DEFAULT_JOBS, locales=True, patch_ja_table=True):
+def run_install(game_dir, replace_font=True, do_backup=True, font_path="", jobs=DEFAULT_JOBS, locales=True, patch_ja_table=True, metadata=True):
     t0 = time.time()
     aa_dir = os.path.join(game_dir, GAME_DATA_NAME, "StreamingAssets", "aa")
     if not os.path.isdir(aa_dir):
@@ -585,16 +591,60 @@ def run_install(game_dir, replace_font=True, do_backup=True, font_path="", jobs=
         n_ja, n_zh = patch_localization(aa_dir, backup_aa_dir, do_backup, trans_map, patch_ja=patch_ja_table)
         print(f"  共汉化日文表 {n_ja} 条，补齐中文表 {n_zh} 条。")
 
+    if metadata:
+        n_md = patch_metadata_literals(game_dir, do_backup)
+        if n_md:
+            print(f"  已替换 IL2CPP 代码内硬编码文本 {n_md} 处。")
+
     print(f"\n[完成] 简体中文补丁安装完成！（耗时 {time.time()-t0:.1f} 秒）")
     print(f"现在可以直接启动 {os.path.join(game_dir, GAME_EXE_NAME)} 游玩！")
     print("字体：MiSans（小米科技，MiSans 字体知识产权许可协议）")
     return total_mod
 
 
+def patch_metadata_literals(game_dir, do_backup=True):
+    """替换 IL2CPP 代码中硬编码的 UI 字符串（等字节长度，原位替换）。"""
+    path = os.path.join(game_dir, GAME_DATA_NAME, METADATA_REL)
+    if not os.path.exists(path):
+        return 0
+    with open(path, "rb") as f:
+        data = bytearray(f.read())
+    total = 0
+    changed = False
+    for src, dst in METADATA_MAPPINGS.items():
+        sb = src.encode("utf-8")
+        db = dst.encode("utf-8")
+        if len(sb) != len(db):
+            print(f"  [警告] 元数据字符串长度不一致，跳过：{src!r}")
+            continue
+        n = data.count(sb)
+        if not n:
+            continue
+        if do_backup:
+            bak = os.path.join(game_dir, BACKUP_DIR_NAME, "il2cpp", "global-metadata.dat")
+            if not os.path.exists(bak):
+                os.makedirs(os.path.dirname(bak), exist_ok=True)
+                shutil.copy2(path, bak)
+        data = data.replace(sb, db)
+        total += n
+        changed = True
+    if changed:
+        with open(path, "wb") as f:
+            f.write(data)
+    return total
+
+
 def run_restore(game_dir):
     aa_dir = os.path.join(game_dir, GAME_DATA_NAME, "StreamingAssets", "aa")
     backup_aa_dir = os.path.join(game_dir, BACKUP_DIR_NAME, "aa")
+    md_bak = os.path.join(game_dir, BACKUP_DIR_NAME, "il2cpp", "global-metadata.dat")
     if not os.path.isdir(backup_aa_dir):
+        if os.path.exists(md_bak):
+            md_dst = os.path.join(game_dir, GAME_DATA_NAME, METADATA_REL)
+            os.makedirs(os.path.dirname(md_dst), exist_ok=True)
+            shutil.copy2(md_bak, md_dst)
+            print("已还原 il2cpp 元数据（global-metadata.dat）。")
+            return 0
         raise FileNotFoundError(f"找不到原始备份文件夹：{backup_aa_dir}")
 
     files = []
@@ -614,6 +664,11 @@ def run_restore(game_dir):
         if i % 25 == 0 or i == len(files):
             print_bar(i, len(files))
     print()
+    if os.path.exists(md_bak):
+        md_dst = os.path.join(game_dir, GAME_DATA_NAME, METADATA_REL)
+        os.makedirs(os.path.dirname(md_dst), exist_ok=True)
+        shutil.copy2(md_bak, md_dst)
+        print("已还原 il2cpp 元数据（global-metadata.dat）。")
     print(f"[完成] 已完整还原 {len(files)} 个日文原版文件！")
     return len(files)
 
@@ -672,6 +727,7 @@ def main():
     ap.add_argument("--jobs", type=int, default=DEFAULT_JOBS, help=f"小包并发数（默认 {DEFAULT_JOBS}）")
     ap.add_argument("--no-locales", action="store_true", help="跳过汉化游戏内置本地化表")
     ap.add_argument("--no-ja-table", action="store_true", help="只补中文表，不改日文表（游戏内无语言切换时可能看不到中文）")
+    ap.add_argument("--no-metadata", action="store_true", help="跳过 IL2CPP 代码内硬编码文本替换")
     args = ap.parse_args()
 
     if args.cli:
@@ -689,6 +745,7 @@ def main():
                 jobs=args.jobs,
                 locales=not args.no_locales,
                 patch_ja_table=not args.no_ja_table,
+                metadata=not args.no_metadata,
             )
     else:
         interactive_mode()
