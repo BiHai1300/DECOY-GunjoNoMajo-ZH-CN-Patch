@@ -17,7 +17,7 @@ import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VERSION = "v1.4"
+VERSION = "v1.5"
 ZIP_BASENAME = f"DECOY_GunjoNoMajo_ZH_CN_Patch_{VERSION}.zip"
 
 INCLUDE = [
